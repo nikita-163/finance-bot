@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import ast
+import operator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import openpyxl
 
@@ -90,3 +94,86 @@ def _find_header_row(ws, start_row: int) -> int:
         if _norm(ws.cell(row, 2).value) == "подкатегория":
             return row
     raise WorkbookError("header row with Подкатегория not found")
+
+
+MOSCOW = ZoneInfo("Europe/Moscow")
+
+_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+}
+
+
+class UnevaluableCellError(WorkbookError):
+    pass
+
+
+def month_column(month: int) -> int:
+    if month < 1 or month > 12:
+        raise WorkbookError("month must be 1..12")
+    return 2 + month
+
+
+def current_month(now: datetime | None = None) -> int:
+    current = now or datetime.now(MOSCOW)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=MOSCOW)
+    return current.astimezone(MOSCOW).month
+
+
+def parse_cell_number(value: object) -> float:
+    if value is None or value == "":
+        return 0.0
+    if isinstance(value, bool):
+        raise UnevaluableCellError(repr(value))
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("="):
+            expr = text[1:].replace(",", ".")
+            lowered = expr.casefold()
+            if any(marker in lowered for marker in ("!", "[", "]", ":", "'")):
+                raise UnevaluableCellError(text)
+            return _eval_arith(expr)
+        return float(text.replace(",", "."))
+    raise UnevaluableCellError(repr(value))
+
+
+def _eval_arith(expr: str) -> float:
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError as exc:
+        raise UnevaluableCellError(expr) from exc
+
+    def _eval(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _BIN_OPS:
+            return float(_BIN_OPS[type(node.op)](_eval(node.operand)))
+        if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
+            return float(_BIN_OPS[type(node.op)](_eval(node.left), _eval(node.right)))
+        raise UnevaluableCellError(expr)
+
+    return _eval(tree)
+
+
+def add_to_cell(
+    path: Path, sheet: str, row: int, month: int, delta: float
+) -> float:
+    wb = openpyxl.load_workbook(path, data_only=False)
+    if sheet not in wb.sheetnames:
+        raise WorkbookError(f"sheet not found: {sheet}")
+    ws = wb[sheet]
+    col = month_column(month)
+    cell = ws.cell(row, col)
+    new_total = round(parse_cell_number(cell.value) + delta, 2)
+    cell.value = new_total
+    wb.save(path)
+    return new_total

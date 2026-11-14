@@ -1,4 +1,17 @@
-from expense_bot.workbook import list_subcategories
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import openpyxl
+import pytest
+
+from expense_bot.workbook import (
+    UnevaluableCellError,
+    add_to_cell,
+    current_month,
+    list_subcategories,
+    month_column,
+    parse_cell_number,
+)
 
 
 def test_lists_income_skips_totals(sample_xlsx):
@@ -29,3 +42,46 @@ def test_lists_savings_skips_itogo_and_capital(sample_xlsx):
         ("Брокерские счета", 100),
     ]
     assert all(r.row < 114 for r in rows)
+
+
+def test_month_column_january_is_c():
+    assert month_column(1) == 3
+    assert month_column(12) == 14
+
+
+def test_current_month_moscow():
+    now = datetime(2026, 9, 18, tzinfo=ZoneInfo("Europe/Moscow"))
+    assert current_month(now) == 9
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [(None, 0.0), (10, 10.0), (10.5, 10.5), ("=80", 80.0), ("=47+281", 328.0)],
+)
+def test_parse_cell_number(value, expected):
+    assert parse_cell_number(value) == expected
+
+
+def test_parse_external_ref_raises():
+    with pytest.raises(UnevaluableCellError):
+        parse_cell_number("='[1]2 Расходы'!AG59")
+
+
+def test_add_to_cell_sums_and_writes_number(sample_xlsx):
+    total = add_to_cell(sample_xlsx, "Доходы и Расходы 2026", 6, 1, 250)
+    assert total == 1250.0
+    wb = openpyxl.load_workbook(sample_xlsx, data_only=False)
+    cell = wb["Доходы и Расходы 2026"]["C6"]
+    assert cell.value == 1250.0
+
+
+def test_add_to_simple_formula(sample_xlsx):
+    total = add_to_cell(sample_xlsx, "Доходы и Расходы 2026", 25, 1, 5)
+    assert total == 80.0
+
+
+def test_add_refuses_external_formula(sample_xlsx):
+    with pytest.raises(UnevaluableCellError):
+        add_to_cell(sample_xlsx, "Доходы и Расходы 2026", 26, 1, 5)
+    wb = openpyxl.load_workbook(sample_xlsx, data_only=False)
+    assert str(wb["Доходы и Расходы 2026"]["C26"].value).startswith("=")
