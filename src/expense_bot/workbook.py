@@ -175,6 +175,21 @@ def _eval_arith(expr: str) -> float:
     return _eval(tree)
 
 
+def _fix_external_links(wb) -> None:
+    """Align external-link relationship ids before saving.
+
+    openpyxl keeps only the first relationship of an external link, while the
+    stored externalLink XML still references the original r:id. The dangling
+    reference makes Excel offer to repair the file. Re-point the relationship
+    id to the one used by externalBook.
+    """
+    for link in getattr(wb, "_external_links", []):
+        book = getattr(link, "externalBook", None)
+        rel = getattr(link, "file_link", None)
+        if book is not None and rel is not None and book.id:
+            rel.Id = book.id
+
+
 def add_to_cell(
     path: Path, sheet: str, row: int, month: int, delta: float, block: Block = "income"
 ) -> float:
@@ -186,6 +201,7 @@ def add_to_cell(
     cell = ws.cell(row, col)
     new_total = round(parse_cell_number(cell.value) + delta, 2)
     cell.value = new_total
+    _fix_external_links(wb)
     wb.save(path)
     return new_total
 
@@ -202,6 +218,7 @@ def set_to_cell(
     cell = ws.cell(row, col)
     new_total = round(value, 2)
     cell.value = new_total
+    _fix_external_links(wb)
     wb.save(path)
     return new_total
 

@@ -116,3 +116,62 @@ def test_set_to_cell_overwrites_capital_balance(sample_xlsx):
     assert total == 1500.0
     wb = openpyxl.load_workbook(sample_xlsx, data_only=False)
     assert wb["Доходы и Расходы 2026"]["D118"].value == 1500.0
+
+
+def _make_workbook_with_external_link(path):
+    from openpyxl.packaging.relationship import Relationship
+    from openpyxl.workbook.external_link.external import (
+        ExternalBook,
+        ExternalLink,
+        ExternalSheetData,
+        ExternalSheetDataSet,
+        ExternalSheetNames,
+    )
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Доходы и Расходы 2026"
+    ws["A1"] = "=[1]Other!A1"
+    book = ExternalBook(
+        sheetNames=ExternalSheetNames(sheetName=["Other"]),
+        sheetDataSet=ExternalSheetDataSet(sheetData=[ExternalSheetData(sheetId=0)]),
+        id="rId1",
+    )
+    link = ExternalLink(externalBook=book)
+    link.file_link = Relationship(
+        Id="rId2",
+        Type=(
+            "http://schemas.openxmlformats.org/officeDocument/2006/"
+            "relationships/externalLinkPath"
+        ),
+        Target="other.xlsx",
+        TargetMode="External",
+    )
+    wb._external_links.append(link)
+    wb.save(path)
+    return path
+
+
+def _dangling_external_link_ids(path):
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    rel_attr = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("xl/externalLinks/externalLink1.xml"))
+        ids = {
+            v for el in root.iter() for k, v in el.attrib.items() if k.startswith(rel_attr)
+        }
+        rels = ET.fromstring(z.read("xl/externalLinks/_rels/externalLink1.xml.rels"))
+    have = {r.get("Id") for r in rels}
+    return ids - have
+
+
+def test_save_keeps_external_link_relationship_consistent(tmp_path):
+    path = _make_workbook_with_external_link(tmp_path / "ext.xlsx")
+    # openpyxl reproduces the quirk: ref rId1, but only rId2 is in the rels
+    assert _dangling_external_link_ids(path) == {"rId1"}
+
+    add_to_cell(path, "Доходы и Расходы 2026", 1, 1, 5)
+
+    assert _dangling_external_link_ids(path) == set()
