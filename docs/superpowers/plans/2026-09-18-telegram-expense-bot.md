@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Personal Telegram bot that adds ruble amounts into the existing 2026 budget `.xlsx` (current Moscow month, matching subcategory row) via Yandex Disk, with last-operation undo.
+**Goal:** Personal Telegram bot that writes ruble amounts into the existing 2026 budget `.xlsx` (matching subcategory row and a selected month) via Yandex Disk, with last-operation undo. Four blocks — Доходы / Расходы / Накопления и инвестиции / Капитал. Доходы/расходы/накопления прибавляются к ячейке; Капитал перезаписывается как баланс. Кнопка и `/file` присылают актуальный `.xlsx` со сводом.
 
-**Architecture:** One Python 3.12+ process on a VPS (aiogram 3 long polling). `RecordingService` downloads the workbook, mutates one data cell with openpyxl, uploads it, and stores `last_op.json`. Telegram handlers only drive FSM and buttons. `WorkbookStore` is either Yandex Disk or a local file fallback.
+**Architecture:** One Python 3.12+ process on a VPS (aiogram 3 long polling). `RecordingService` downloads the workbook, adds to (доходы/расходы/накопления) or overwrites (Капитал) one data cell with openpyxl, uploads it, and stores `last_op.json`. Telegram handlers only drive FSM and buttons. `WorkbookStore` is either Yandex Disk or a local file fallback.
 
 **Tech Stack:** Python 3.12+, aiogram 3.x, openpyxl 3.1+, requests, python-dotenv, pytest, pytest-asyncio.
 
@@ -20,6 +20,11 @@
 - Секреты только в `.env`, в git не попадают
 - Запись только в лист `Доходы и Расходы 2026` (или значение `WORKBOOK_SHEET`)
 - Идентификация подкатегории — номер строки листа
+- Четыре блока: Доходы / Расходы / Накопления и инвестиции / Капитал
+- Выбор месяца (январь–декабрь) во всех блоках
+- Доходы/расходы/накопления — прибавить к ячейке; Капитал — перезаписать (баланс)
+- Не писать: «Кредит», итоги, «Доля каждой категории (%)», цели, «Динамика м/м»
+- Кнопка «📥 Скачать файл» и `/file` отдают актуальный `.xlsx` и свод по блокам
 
 ## File structure
 
@@ -370,7 +375,7 @@ git commit -m "feat: add user allowlist and ruble amount parser"
 - Consumes: openpyxl worksheet, `sheet_name: str`
 - Produces: `Subcategory(row: int, block: Block, category: str, name: str)`
 - Produces: `list_subcategories(path: Path, sheet: str, block: Block) -> list[Subcategory]`
-- Produces: `Block = Literal["income", "expense", "savings"]`
+- Produces: `Block = Literal["income", "expense", "savings", "capital"]`
 
 - [ ] **Step 1: Write fixture builder and failing tests**
 
@@ -609,10 +614,12 @@ git commit -m "feat: discover budget subcategories from the 2026 sheet layout"
 
 **Interfaces:**
 - Consumes: `list_subcategories`, openpyxl cells
-- Produces: `month_column(month: int) -> int` where January=1 → column 3
+- Produces: `month_column(month: int, block: Block = "income") -> int` (January=1 → column 3; для «Капитала» +1: январь = 4 … декабрь = 15)
 - Produces: `current_month(now=None) -> int` using `zoneinfo.ZoneInfo("Europe/Moscow")`
 - Produces: `parse_cell_number(value: object) -> float` raising `UnevaluableCellError`
-- Produces: `add_to_cell(path: Path, sheet: str, row: int, month: int, delta: float) -> float` (new total)
+- Produces: `add_to_cell(path, sheet, row, month, delta, block="income") -> float` (new total)
+- Produces: `set_to_cell(path, sheet, row, month, value, block="capital") -> float` (overwrite — для баланса Капитала)
+- Produces: `read_cell_number(path, sheet, row, month, block) -> float` и `block_total(path, sheet, block, month) -> float`
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -801,7 +808,7 @@ git commit -m "feat: add month mapping and safe numeric cell updates"
 
 **Interfaces:**
 - Consumes: filesystem path from `Settings.last_op_path`
-- Produces: `LastOp(row: int, month: int, amount: float, sheet: str, label: str)`
+- Produces: `LastOp(op: "add"|"set", row: int, month: int, block: str, amount: float, previous: float | None, sheet: str, label: str)`
 - Produces: `save_last_op(path: Path, op: LastOp) -> None`, `load_last_op(path: Path) -> LastOp | None`, `clear_last_op(path: Path) -> None`
 
 - [ ] **Step 1: Write the failing test**
@@ -1090,10 +1097,11 @@ git commit -m "feat: add local and Yandex Disk workbook stores"
 
 **Interfaces:**
 - Consumes: `WorkbookStore`, `list_subcategories`, `add_to_cell`, `current_month`, `LastOp` helpers
-- Produces: `RecordResult(label: str, month: int, amount: float, new_total: float)`
+- Produces: `RecordResult(label: str, month: int, amount: float, new_total: float, op: str)`
 - Produces: `RecordingService.list_block(block) -> list[Subcategory]`
-- Produces: `RecordingService.record(row: int, amount: float) -> RecordResult`
+- Produces: `RecordingService.record(row: int, amount: float, month: int | None = None) -> RecordResult`
 - Produces: `RecordingService.undo() -> RecordResult` raising `NothingToUndoError`
+- Produces: `RecordingService.totals(month: int) -> dict[str, float]` (свод по блокам)
 - Uses `threading.Lock` so two Telegram updates cannot interleave download/save/upload
 
 - [ ] **Step 1: Write the failing tests**
@@ -1274,7 +1282,9 @@ git commit -m "feat: orchestrate download, cell add, upload, and undo"
 - Consumes: `Settings`, `RecordingService`, `is_allowed`, `parse_amount`
 - Produces: `create_dispatcher(settings, service) -> Dispatcher`
 - Produces: `format_result(prefix: str, result: RecordResult) -> str`
+- Produces: `format_summary(month: int, totals: dict[str, float]) -> str`
 - Produces: Russian copy only
+- Меню из 4 блоков + кнопка «📥 Скачать файл»; FSM: блок → подкатегория → месяц → сумма
 
 Month names for replies (index 1–12):
 
@@ -1580,11 +1590,11 @@ git commit -m "feat: add Telegram FSM bot for budget cell updates"
 
 - VPS + polling + aiogram 3 → Task 8 `main.py` / README
 - Yandex Disk download/modify/upload + local fallback → Task 6–8
-- Current Moscow month, no month picker → Task 4 `current_month`, Task 7 injects month
+- Month selection (Jan–Dec) in all blocks → Task 4 `month_column(month, block)`, Task 8 month keyboard
 - Allowlist user id → Task 2 + Task 8 handlers
 - Hide empty column B → Task 3
 - Undo last only → Task 5 + Task 7 `undo` + `/undo`
-- Do not write capital / totals / calculator sheet → Task 3 section bounds + Task 4 only one data cell
+- Capital writable (set), skip «Кредит»/totals/«Доля»/цели/«Динамика» → Task 3 section bounds + Task 4 `set_to_cell`
 - Sum into cell, write number, refuse external refs → Task 4
 - Russian copy → Task 8
 - Personal xlsx not committed → Task 1 gitignore
