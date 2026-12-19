@@ -7,3 +7,4 @@ data/
 *.xlsx
 !~$*.xlsx
 .DS_Store
+CHECKPOINT.md
