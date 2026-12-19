@@ -11,6 +11,7 @@ from expense_bot.workbook import (
     list_subcategories,
     month_column,
     parse_cell_number,
+    set_to_cell,
 )
 
 
@@ -85,3 +86,33 @@ def test_add_refuses_external_formula(sample_xlsx):
         add_to_cell(sample_xlsx, "Доходы и Расходы 2026", 26, 1, 5)
     wb = openpyxl.load_workbook(sample_xlsx, data_only=False)
     assert str(wb["Доходы и Расходы 2026"]["C26"].value).startswith("=")
+
+
+def test_month_column_capital_shifted():
+    assert month_column(1, "capital") == 4
+    assert month_column(12, "capital") == 15
+
+
+def test_lists_capital_skips_kredit_and_dynamics(sample_xlsx):
+    rows = list_subcategories(sample_xlsx, "Доходы и Расходы 2026", "capital")
+    assert [(r.category, r.name, r.row) for r in rows] == [
+        ("CS 2", "Кейсы", 118),
+        ("Альфа-инвестиции", "Брокерский счёт", 119),
+        ("Финуслуги", "Вклад 6 мес", 120),
+        ("Финуслуги", "Акции", 121),
+        ("Финуслуги", "ПИФ", 122),
+        ("Яндекс Банк", "НС", 123),
+    ]
+
+
+def test_expense_excludes_dolya_section(sample_xlsx):
+    rows = list_subcategories(sample_xlsx, "Доходы и Расходы 2026", "expense")
+    names = {r.name for r in rows}
+    assert "Аренда/ипотека" not in names
+
+
+def test_set_to_cell_overwrites_capital_balance(sample_xlsx):
+    total = set_to_cell(sample_xlsx, "Доходы и Расходы 2026", 118, 1, 1500)
+    assert total == 1500.0
+    wb = openpyxl.load_workbook(sample_xlsx, data_only=False)
+    assert wb["Доходы и Расходы 2026"]["D118"].value == 1500.0
