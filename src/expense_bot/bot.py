@@ -9,7 +9,9 @@ from aiogram.types import (
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    KeyboardButton,
     Message,
+    ReplyKeyboardMarkup,
 )
 
 from expense_bot.amounts import AmountError, parse_amount
@@ -42,6 +44,14 @@ BLOCKS: list[tuple[str, Block, str]] = [
     ("capital", "capital", "Капитал"),
 ]
 
+MENU_TEXT_TO_BLOCK: dict[str, Block] = {
+    "Доходы": "income",
+    "Расходы": "expense",
+    "Накопления и инвестиции": "savings",
+    "Капитал": "capital",
+}
+FILE_BUTTON = "📥 Скачать файл"
+
 
 class Flow(StatesGroup):
     waiting_month = State()
@@ -71,13 +81,18 @@ def format_summary(month: int, totals: dict[str, float]) -> str:
     return "\n".join(lines)
 
 
-def _blocks_kb() -> InlineKeyboardMarkup:
-    buttons = [
-        [InlineKeyboardButton(text=title, callback_data=f"block:{key}")]
-        for key, _block, title in BLOCKS
-    ]
-    buttons.append([InlineKeyboardButton(text="📥 Скачать файл", callback_data="file")])
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
+def _menu_kb() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="Доходы"), KeyboardButton(text="Расходы")],
+            [
+                KeyboardButton(text="Накопления и инвестиции"),
+                KeyboardButton(text="Капитал"),
+            ],
+            [KeyboardButton(text=FILE_BUTTON)],
+        ],
+        resize_keyboard=True,
+    )
 
 
 def _subs_kb(items) -> InlineKeyboardMarkup:
@@ -130,20 +145,46 @@ def create_dispatcher(settings: Settings, service: RecordingService) -> Dispatch
         except StoreError as exc:
             await message.answer(f"Не смог получить файл: {exc}")
 
+    async def _show_block(message: Message, block: Block) -> None:
+        try:
+            items = service.list_block(block)
+        except (StoreError, WorkbookError) as exc:
+            await message.answer(f"Не смог прочитать книгу: {exc}")
+            return
+        if not items:
+            await message.answer("В этом блоке нет подписанных подкатегорий.")
+            return
+        await message.answer("Категория:", reply_markup=_subs_kb(items))
+
+    # Persistent bottom-menu buttons (reply keyboard) — registered first so they
+    # win over the amount-input handler in any FSM state.
+    @router.message(F.text.in_(set(MENU_TEXT_TO_BLOCK)))
+    async def menu_block(message: Message, state: FSMContext) -> None:
+        if not _ok(message):
+            return
+        await state.clear()
+        await _show_block(message, MENU_TEXT_TO_BLOCK[message.text])
+
+    @router.message(F.text == FILE_BUTTON)
+    async def menu_file(message: Message) -> None:
+        if not _ok(message):
+            return
+        await _send_file(message)
+
     @router.message(CommandStart())
     async def start(message: Message, state: FSMContext) -> None:
         if not _ok(message):
             await message.answer("Нет доступа.")
             return
         await state.clear()
-        await message.answer("Что записываем?", reply_markup=_blocks_kb())
+        await message.answer("Что записываем?", reply_markup=_menu_kb())
 
     @router.message(Command("cancel"))
     async def cancel(message: Message, state: FSMContext) -> None:
         if not _ok(message):
             return
         await state.clear()
-        await message.answer("Ок, сбросил. /start — заново.")
+        await message.answer("Ок, сбросил. Выбери кнопку ниже или /start.")
 
     @router.message(Command("undo"))
     async def undo(message: Message, state: FSMContext) -> None:
@@ -172,36 +213,7 @@ def create_dispatcher(settings: Settings, service: RecordingService) -> Dispatch
             await call.answer()
             return
         await state.clear()
-        await call.message.answer("Что записываем?", reply_markup=_blocks_kb())
-        await call.answer()
-
-    @router.callback_query(F.data == "file")
-    async def file_button(call: CallbackQuery) -> None:
-        if not _ok_cb(call):
-            await call.answer()
-            return
-        await _send_file(call.message)
-        await call.answer()
-
-    @router.callback_query(F.data.startswith("block:"))
-    async def pick_block(call: CallbackQuery, state: FSMContext) -> None:
-        if not _ok_cb(call):
-            await call.answer()
-            return
-        key = call.data.split(":", 1)[1]
-        block: Block = key  # type: ignore[assignment]
-        try:
-            items = service.list_block(block)
-        except (StoreError, WorkbookError) as exc:
-            await call.message.answer(f"Не смог прочитать книгу: {exc}")
-            await call.answer()
-            return
-        if not items:
-            await call.message.answer("В этом блоке нет подписанных подкатегорий.")
-            await call.answer()
-            return
-        await state.clear()
-        await call.message.answer("Категория:", reply_markup=_subs_kb(items))
+        await call.message.answer("Что записываем?")
         await call.answer()
 
     @router.callback_query(F.data.startswith("sub:"))
@@ -250,7 +262,7 @@ def create_dispatcher(settings: Settings, service: RecordingService) -> Dispatch
             await message.answer(f"Не сохранил: {exc}")
             return
         await state.clear()
-        await message.answer(format_result("Записал", result), reply_markup=_blocks_kb())
+        await message.answer(format_result("Записал", result))
 
     dp = Dispatcher()
     dp.include_router(router)

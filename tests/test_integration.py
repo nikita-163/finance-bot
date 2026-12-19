@@ -5,7 +5,7 @@ import openpyxl
 import pytest
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from aiogram.types import CallbackQuery, Chat, Message, ReplyKeyboardMarkup, Update, User
 
 from expense_bot.bot import create_dispatcher
 from expense_bot.config import Settings
@@ -104,9 +104,9 @@ def _cell(sample_xlsx: Path, coord: str):
 
 
 async def test_fsm_flow_records_expense(dp, bot, sample_xlsx):
-    # /start -> pick block -> pick subcategory -> pick month -> amount
+    # /start -> pick block (reply keyboard) -> pick subcategory -> month -> amount
     await dp.feed_update(bot, Update(update_id=1, message=_message("/start")))
-    await dp.feed_update(bot, Update(update_id=2, callback_query=_callback("block:expense", 2)))
+    await dp.feed_update(bot, Update(update_id=2, message=_message("Расходы", msg_id=2)))
     await dp.feed_update(bot, Update(update_id=3, callback_query=_callback("sub:25", 3)))
     await dp.feed_update(bot, Update(update_id=4, callback_query=_callback("month:1", 4)))
     await dp.feed_update(bot, Update(update_id=5, message=_message("100", msg_id=5)))
@@ -120,7 +120,7 @@ async def test_fsm_flow_records_expense(dp, bot, sample_xlsx):
 async def test_fsm_flow_records_capital_as_balance(dp, bot, sample_xlsx):
     # Капитал «Кейсы» (row 118), январь = колонка D; перезапись 1500 вместо 1000
     await dp.feed_update(bot, Update(update_id=1, message=_message("/start")))
-    await dp.feed_update(bot, Update(update_id=2, callback_query=_callback("block:capital", 2)))
+    await dp.feed_update(bot, Update(update_id=2, message=_message("Капитал", msg_id=2)))
     await dp.feed_update(bot, Update(update_id=3, callback_query=_callback("sub:118", 3)))
     await dp.feed_update(bot, Update(update_id=4, callback_query=_callback("month:1", 4)))
     await dp.feed_update(bot, Update(update_id=5, message=_message("1500", msg_id=5)))
@@ -130,7 +130,7 @@ async def test_fsm_flow_records_capital_as_balance(dp, bot, sample_xlsx):
 
 async def test_undo_after_record(dp, bot, sample_xlsx):
     await dp.feed_update(bot, Update(update_id=1, message=_message("/start")))
-    await dp.feed_update(bot, Update(update_id=2, callback_query=_callback("block:expense", 2)))
+    await dp.feed_update(bot, Update(update_id=2, message=_message("Расходы", msg_id=2)))
     await dp.feed_update(bot, Update(update_id=3, callback_query=_callback("sub:25", 3)))
     await dp.feed_update(bot, Update(update_id=4, callback_query=_callback("month:1", 4)))
     await dp.feed_update(bot, Update(update_id=5, message=_message("100", msg_id=5)))
@@ -141,6 +141,16 @@ async def test_undo_after_record(dp, bot, sample_xlsx):
 
 
 async def test_file_button_sends_document(dp, bot):
-    await dp.feed_update(bot, Update(update_id=1, callback_query=_callback("file", 1)))
+    await dp.feed_update(bot, Update(update_id=1, message=_message("📥 Скачать файл", msg_id=1)))
     methods = [getattr(m, "__api_method__", "") for m in bot.session.sent]
     assert "sendDocument" in methods
+
+
+async def test_start_sends_reply_keyboard(dp, bot):
+    await dp.feed_update(bot, Update(update_id=1, message=_message("/start")))
+    kbs = [
+        m.reply_markup
+        for m in bot.session.sent
+        if getattr(m, "__api_method__", "") == "sendMessage"
+    ]
+    assert any(isinstance(kb, ReplyKeyboardMarkup) for kb in kbs if kb is not None)
