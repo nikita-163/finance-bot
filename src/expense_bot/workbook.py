@@ -190,6 +190,17 @@ def _fix_external_links(wb) -> None:
             rel.Id = book.id
 
 
+def _prepare_workbook_for_save(wb) -> None:
+    """Keep the workbook consistent across an openpyxl round-trip.
+
+    - external-link relationship ids must match the r:id used in the XML;
+    - openpyxl drops cached formula results, so ask Excel to recalculate on open.
+    """
+    _fix_external_links(wb)
+    wb.calculation.fullCalcOnLoad = True
+    wb.calculation.forceFullCalc = True
+
+
 def add_to_cell(
     path: Path, sheet: str, row: int, month: int, delta: float, block: Block = "income"
 ) -> float:
@@ -201,7 +212,7 @@ def add_to_cell(
     cell = ws.cell(row, col)
     new_total = round(parse_cell_number(cell.value) + delta, 2)
     cell.value = new_total
-    _fix_external_links(wb)
+    _prepare_workbook_for_save(wb)
     wb.save(path)
     return new_total
 
@@ -218,7 +229,7 @@ def set_to_cell(
     cell = ws.cell(row, col)
     new_total = round(value, 2)
     cell.value = new_total
-    _fix_external_links(wb)
+    _prepare_workbook_for_save(wb)
     wb.save(path)
     return new_total
 

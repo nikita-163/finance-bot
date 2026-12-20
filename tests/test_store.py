@@ -63,3 +63,28 @@ def test_yandex_http_error(tmp_path: Path, monkeypatch):
     store = YandexDiskStore("t", "/p.xlsx", tmp_path / "c.xlsx")
     with pytest.raises(StoreError):
         store.download()
+
+
+def test_yandex_retries_after_423(tmp_path: Path, monkeypatch):
+    import expense_bot.store as store_mod
+
+    body = b"xlsx-bytes"
+    calls = {"n": 0}
+
+    def fake_get(url, headers=None, timeout=None):
+        if calls["n"] == 0:
+            calls["n"] += 1
+            return FakeResp(payload={}, status=423)
+        if "resources/download" in url:
+            return FakeResp({"href": "https://down.example/file"})
+        if url == "https://down.example/file":
+            return FakeResp(content=body)
+        raise AssertionError(url)
+
+    monkeypatch.setattr(store_mod.requests, "get", fake_get)
+    monkeypatch.setattr(store_mod.time, "sleep", lambda _s: None)
+
+    store = YandexDiskStore("t", "/budget.xlsx", tmp_path / "cache.xlsx")
+    path = store.download()
+    assert path.read_bytes() == body
+    assert calls["n"] == 1

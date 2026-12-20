@@ -175,3 +175,9 @@ def test_save_keeps_external_link_relationship_consistent(tmp_path):
     add_to_cell(path, "Доходы и Расходы 2026", 1, 1, 5)
 
     assert _dangling_external_link_ids(path) == set()
+
+
+def test_save_requests_full_recalculation(sample_xlsx):
+    add_to_cell(sample_xlsx, "Доходы и Расходы 2026", 6, 1, 1)
+    wb = openpyxl.load_workbook(sample_xlsx, data_only=False)
+    assert wb.calculation.fullCalcOnLoad is True

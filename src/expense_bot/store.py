@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time
 from typing import Protocol
 from urllib.parse import quote
 
 import requests
 
 API = "https://cloud-api.yandex.net/v1/disk/resources"
+
+# Yandex Disk briefly locks a resource (423) or throttles (429); retry with backoff.
+_RETRY_STATUSES = {423, 429}
+_ATTEMPTS = 4
+_INITIAL_DELAY = 1.0
 
 
 class StoreError(RuntimeError):
@@ -43,7 +49,7 @@ class YandexDiskStore:
 
     def download(self) -> Path:
         href = self._link("download")
-        resp = requests.get(href, timeout=60)
+        resp = self._send(requests.get, href, timeout=60)
         self._ok(resp, "download file")
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
         self.cache_path.write_bytes(resp.content)
@@ -51,8 +57,8 @@ class YandexDiskStore:
 
     def upload(self, local_path: Path) -> None:
         href = self._link("upload", extra={"overwrite": "true"})
-        with local_path.open("rb") as fh:
-            resp = requests.put(href, data=fh, timeout=60)
+        data = local_path.read_bytes()
+        resp = self._send(requests.put, href, data=data, timeout=60)
         self._ok(resp, "upload file")
 
     def _link(self, kind: str, extra: dict | None = None) -> str:
@@ -61,12 +67,26 @@ class YandexDiskStore:
             params.update(extra)
         query = "&".join(f"{k}={quote(str(v), safe='/')}" for k, v in params.items())
         url = f"{API}/{kind}?{query}"
-        resp = requests.get(url, headers=self._headers(), timeout=30)
+        resp = self._send(requests.get, url, headers=self._headers(), timeout=30)
         self._ok(resp, f"{kind} href")
         href = resp.json().get("href")
         if not href:
             raise StoreError(f"no href in {kind} response")
         return href
+
+    @staticmethod
+    def _send(fn, url: str, **kwargs):
+        delay = _INITIAL_DELAY
+        resp = None
+        for attempt in range(_ATTEMPTS):
+            resp = fn(url, **kwargs)
+            transient = resp.status_code in _RETRY_STATUSES or resp.status_code >= 500
+            if transient and attempt < _ATTEMPTS - 1:
+                time.sleep(delay)
+                delay *= 2
+                continue
+            return resp
+        return resp
 
     @staticmethod
     def _ok(resp: requests.Response, action: str) -> None:
